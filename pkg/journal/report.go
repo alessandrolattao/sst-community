@@ -8,7 +8,7 @@ import (
 )
 
 // ReportEvent is a line about what the backend did. The deploy output prints
-// it among its own lines.
+// it among its own lines, and `sst dev` gives it a pane of its own.
 type ReportEvent struct {
 	Message string
 }
