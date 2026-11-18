@@ -252,8 +252,8 @@ func (s *Server) save(final bool) (bool, error) {
 	s.log.Info("state saved",
 		"entries", entries, "new", since, "resources", next.resources, "bytes", s.buf.Len(),
 		"build", built.Sub(start), "encode", encoded.Sub(built), "write", written.Sub(encoded))
-	s.report.printf("saved %d resources, %s, after %d entries (build %s, encode %s, write %s)",
-		next.resources, megabytes(s.buf.Len()), entries,
+	s.report.printf("saved %d resources, %s, after %d entries, %d new (build %s, encode %s, write %s)",
+		next.resources, kilobytes(s.buf.Len()), entries, since,
 		seconds(built.Sub(start)), seconds(encoded.Sub(built)), seconds(written.Sub(encoded)))
 	if invalid != nil {
 		// Pulumi fails the update at the step that broke the state. Here the
@@ -374,9 +374,9 @@ func (s *Server) close() {
 		"status", status, "batches", st.batches, "entries", st.entries, "bytes", st.bytesIn,
 		"applying", st.applying, "skipped", st.skipped, "events", st.events, "saves", st.saves, "saving", st.saving,
 		"slowest", st.slowest, "total", time.Since(s.start))
-	s.report.printf("%s: %s in %s, applied in %s; %s in %s, slowest %s",
+	s.report.printf("%s: %s in %s, applied in %s, %d left the state as it was; %s in %s, slowest %s",
 		status, count(st.entries, "entry", "entries"), count(st.batches, "batch", "batches"), seconds(st.applying),
-		count(st.saves, "save", "saves"), seconds(st.saving), seconds(st.slowest))
+		st.skipped, count(st.saves, "save", "saves"), seconds(st.saving), seconds(st.slowest))
 }
 
 // unsaved reports a save that could not be written, the disk full or the
