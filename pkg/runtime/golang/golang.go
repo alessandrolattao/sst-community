@@ -28,6 +28,9 @@ type Runtime struct {
 	// runs
 	sourcesMut sync.Mutex
 	sources    map[string]*sources
+	// signatures of the deploy builds, one batch per module, see signature.go
+	signedMut sync.Mutex
+	signed    map[string]*signedModule
 }
 
 func New() *Runtime {
@@ -69,6 +72,14 @@ func namesPackage(gomod string, src string) bool {
 	return len(files) > 0
 }
 
+// goarchFromArchitecture is the GOARCH of a function's architecture.
+func goarchFromArchitecture(arch string) string {
+	if arch == "arm64" {
+		return "arm64"
+	}
+	return "amd64"
+}
+
 func (r *Runtime) Build(ctx context.Context, input *runtime.BuildInput) (*runtime.BuildOutput, error) {
 	// Builds that start together on an empty cache each compile the packages
 	// they share, so the first one takes every slot and fills it for the rest.
@@ -108,17 +119,12 @@ func (r *Runtime) Build(ctx context.Context, input *runtime.BuildInput) (*runtim
 	if !input.Dev {
 		// no Go build ID in the binary, as it hashes every source file that fed
 		// the build, or a change to code the linker drops changes it
-		args = append(args, "-ldflags", "-s -w -buildid=")
+		args = append(args, "-ldflags", deployLdflags)
 		// no revision or commit time in the binary, or every commit changes it
-		args = append(args, "-buildvcs=false")
+		args = append(args, deployBuildvcs)
 		// no paths of the source files in the binary, or another folder changes it
 		args = append(args, "-trimpath")
-		env = append(env, "CGO_ENABLED=0")
-		env = append(env, "GOOS=linux")
-		env = append(env, "GOARCH=amd64")
-		if properties.Architecture == "arm64" {
-			env = append(env, "GOARCH=arm64")
-		}
+		env = deployEnv(env, properties.Architecture)
 	}
 	args = append(args, "-o", out, src)
 	cmd := process.Command("go", args...)
