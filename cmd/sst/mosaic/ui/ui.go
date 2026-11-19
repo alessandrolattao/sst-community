@@ -274,14 +274,11 @@ func (u *UI) Event(unknown interface{}) {
 		// previews first builds in each phase, and says it once.
 		if evt.Duration > time.Second && !u.built[evt.FunctionID] {
 			u.built[evt.FunctionID] = true
-			u.printEvent(TEXT_SUCCESS, "Build", withDuration(strings.TrimPrefix(evt.Handler, "./"), evt.Duration)+signatureNote(evt, flag.SST_BUILD_SIGNATURES))
+			u.printEvent(TEXT_SUCCESS, "Build", withDuration(strings.TrimPrefix(evt.Handler, "./"), evt.Duration)+signatureNote(evt))
 		}
 
 	case *runtime.UnchangedEvent:
 		u.unchanged++
-		if flag.SST_BUILD_SIGNATURES {
-			u.printEvent(TEXT_SUCCESS, "Unchanged", strings.TrimPrefix(evt.Handler, "./")+" signature "+shortSignature(evt.Signature)+" equals the deployed one")
-		}
 
 	case *journal.ReportEvent:
 		u.printEvent(TEXT_SUCCESS, "Journal", evt.Message)
