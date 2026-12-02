@@ -33,6 +33,7 @@ const (
 	// what Build passes to a deploy build, kept here so the two cannot drift
 	deployLdflags  = "-s -w -buildid="
 	deployBuildvcs = "-buildvcs=false"
+	deployTrimpath = "-trimpath"
 )
 
 // the go env values that change what a build produces
@@ -132,7 +133,8 @@ func signModule(ctx context.Context, root string, env []string) (map[string]stri
 
 	// -e: a package that does not compile takes away the signature of the
 	// handlers that import it, and their build then reports the error.
-	cmd := process.CommandContext(ctx, "go", "list", "-e", "-deps", "-export",
+	// -trimpath: a build ID hashes the paths the package was compiled with.
+	cmd := process.CommandContext(ctx, "go", "list", "-e", "-deps", "-export", deployTrimpath,
 		"-json=ImportPath,Dir,Name,Deps,BuildID,Incomplete,Error,DepsErrors", "./...")
 	cmd.Dir = root
 	cmd.Env = env
@@ -178,6 +180,7 @@ func signBase(ctx context.Context, root string, env []string) ([]byte, error) {
 	}
 	writePart(hash, []byte(deployLdflags))
 	writePart(hash, []byte(deployBuildvcs))
+	writePart(hash, []byte(deployTrimpath))
 	files := []string{filepath.Join(root, "go.mod"), filepath.Join(root, "go.sum")}
 	if work := values["GOWORK"]; work != "" && work != "off" {
 		files = append(files, work, work+".sum")

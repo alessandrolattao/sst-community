@@ -158,8 +158,8 @@ func (r *Runtime) Build(ctx context.Context, input *runtime.BuildInput) (*runtim
 		//
 		// Without the note two builds differ if and only if the program
 		// differs, which is what the caller actually asked about. The
-		// remaining reproducibility inputs are -buildvcs=false, set below, and
-		// the caller's: -trimpath via GOFLAGS, plus a stable toolchain version.
+		// remaining reproducibility inputs are -buildvcs=false and -trimpath,
+		// set below, and a stable toolchain version, which is the caller's.
 		//
 		// Nothing here reads the note back. It exists so `go` can skip work on
 		// *installed* artifacts; these are built into a temp dir, zipped, and
@@ -168,6 +168,8 @@ func (r *Runtime) Build(ctx context.Context, input *runtime.BuildInput) (*runtim
 		args = append(args, "-ldflags", deployLdflags)
 		// no revision or commit time in the binary, or every commit changes it
 		args = append(args, deployBuildvcs)
+		// no paths of the source files in the binary, or another folder changes it
+		args = append(args, deployTrimpath)
 		env = deployEnv(env, properties.Architecture)
 	}
 	args = append(args, "-o", out, src)

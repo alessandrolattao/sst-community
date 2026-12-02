@@ -122,12 +122,14 @@ func TestSign_SameSourcesSameSignature(t *testing.T) {
 	}
 }
 
-// The same sources in another directory are the same build once -trimpath
-// takes the paths out, which is how a deploy on a fresh CI checkout runs.
+// The same sources in another directory are the same build, as -trimpath takes
+// the paths out, which is how a deploy on a fresh CI checkout runs.
 func TestSign_SameSourcesElsewhereSameSignature(t *testing.T) {
 	first := newSignFixture(t)
 	second := newSignFixture(t)
-	env := signEnv("arm64", "GOFLAGS=-mod=mod -trimpath")
+	// signEnv's GOFLAGS has no -trimpath: an ambient one would make this pass
+	// without the fix
+	env := signEnv("arm64")
 	expectChanged(t,
 		signAll(t, first, env, signFixtureHandlers),
 		signAll(t, second, env, signFixtureHandlers),
@@ -444,7 +446,7 @@ func TestSign_BrokenHandlerAndMissingImport(t *testing.T) {
 func TestSign_SameSignatureSameBinary(t *testing.T) {
 	root := newSignFixture(t)
 	cfgDir := t.TempDir()
-	t.Setenv("GOFLAGS", "-mod=mod -trimpath")
+	t.Setenv("GOFLAGS", "-mod=mod")
 	t.Setenv("GOWORK", "off")
 	t.Setenv("GOPROXY", "off")
 	env := deployEnv(os.Environ(), "arm64")
@@ -696,7 +698,7 @@ func writeDeployedState(t *testing.T, functions map[string][3]string) string {
 // signatures, the next one builds only what a change reached.
 func TestDeploy_BuildsOnlyWhatChanged(t *testing.T) {
 	root := newSignFixture(t)
-	t.Setenv("GOFLAGS", "-mod=mod -trimpath")
+	t.Setenv("GOFLAGS", "-mod=mod")
 	t.Setenv("GOWORK", "off")
 	t.Setenv("GOPROXY", "off")
 	cfgPath := filepath.Join(t.TempDir(), "sst.config.ts")
@@ -908,7 +910,7 @@ func deployWithSplitState(t *testing.T, cfgPath, root string, properties []byte,
 // deploys has to be built by the second, not signed with what the first read.
 func TestDeploy_SecondDeployOfTheSameProcessSeesTheChange(t *testing.T) {
 	root := newSignFixture(t)
-	t.Setenv("GOFLAGS", "-mod=mod -trimpath")
+	t.Setenv("GOFLAGS", "-mod=mod")
 	t.Setenv("GOWORK", "off")
 	t.Setenv("GOPROXY", "off")
 	cfgPath := filepath.Join(t.TempDir(), "sst.config.ts")
