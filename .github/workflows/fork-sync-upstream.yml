@@ -62,8 +62,8 @@ jobs:
           ref: alessandrolattao
           # The token is NOT left in .git/config: the steps below run upstream's
           # code (its build and its tests) on this runner, and that code should
-          # not find a repo-write credential sitting on disk. The push at the
-          # end supplies it explicitly instead.
+          # not find a repo-write credential sitting on disk. Each push below
+          # supplies its own explicitly instead.
           persist-credentials: false
 
       - uses: actions/setup-go@v7
@@ -129,7 +129,7 @@ jobs:
         id: backup
         # Before the rebase, so it is there whatever happens next. By sha, with
         # no local branch: `git rebase --update-refs` would move one along with
-        # the commits. The token is only in this step, as in `Push` below.
+        # the commits. The token is only in this step, as the key is in `Push`.
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -231,13 +231,13 @@ jobs:
         id: push
         if: steps.check.outputs.updated == 'true'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # A deploy key of this repository, and not GITHUB_TOKEN: GitHub
+          # refuses that token a commit that changes a file under
+          # .github/workflows, which an upstream release often has.
+          DEPLOY_KEY: ${{ secrets.SYNC_DEPLOY_KEY }}
           REBASED: ${{ steps.check.outputs.rebase }}
         run: |
           set -euo pipefail
-          # Supplied here rather than persisted at checkout, so it exists only
-          # for this step and not while upstream's code was running.
-          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
 
           # Deliberately no `git push origin --tags`. The publish job fetches
           # upstream's tags directly, and mirroring them here would arm
@@ -245,6 +245,16 @@ jobs:
           # `push: tags: ["*"]`, turning every upstream release into a run of
           # THEIR release pipeline on this fork.
           if [ "$REBASED" = "true" ]; then
+            # Supplied here rather than persisted at checkout, so it exists only
+            # for this step and not while upstream's code was running.
+            ssh_dir=$(mktemp -d)
+            trap 'rm -rf "$ssh_dir"' EXIT
+            (umask 077 && printf '%s\n' "$DEPLOY_KEY" > "$ssh_dir/key")
+            # GitHub's host key, from https://api.github.com/meta.
+            echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > "$ssh_dir/known_hosts"
+            export GIT_SSH_COMMAND="ssh -i $ssh_dir/key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$ssh_dir/known_hosts"
+            git remote set-url origin "git@github.com:${GITHUB_REPOSITORY}.git"
+
             git push origin dev
             # Force is expected: a rebase rewrites these commits by definition.
             # --force-with-lease so a push that raced with this one is not lost.
@@ -306,7 +316,7 @@ jobs:
               picked_up="yes"
             elif [ "$PUSH_OUTCOME" = "failure" ]; then
               stage="Push"
-              what="The tree on upstream \`${UPSTREAM_TAG:-unknown}\` built and passed, but pushing it failed, so nothing was published. \`GITHUB_TOKEN\` cannot push a commit that changes a file under \`.github/workflows\`, which an upstream release can do."
+              what="The tree on upstream \`${UPSTREAM_TAG:-unknown}\` built and passed, but pushing it failed, so nothing was published. The push uses the deploy key in the secret \`SYNC_DEPLOY_KEY\`."
             else
               stage="Sync"
               what="The sync onto upstream \`${UPSTREAM_TAG:-unknown}\` failed before its steps could say why, so nothing was published."
