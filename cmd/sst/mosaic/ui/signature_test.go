@@ -76,30 +76,33 @@ func TestUnchangedSummary(t *testing.T) {
 }
 
 // The functions a deploy did not build are counted, said once when the deploy
-// ends, and the next deploy starts from zero.
+// ends, and the next deploy starts from zero. A deploy that previews first, as
+// with --policy, runs the program twice and says each of them twice.
 func TestUnchangedFunctionsAreCountedPerDeploy(t *testing.T) {
 	u := New(context.Background(), WithSilent)
-	for range 3 {
-		u.Event(&runtime.UnchangedEvent{FunctionID: "Fn", Handler: "services/fn", Signature: testSignature})
+	for range 2 {
+		for _, id := range []string{"One", "Two", "Three"} {
+			u.Event(&runtime.UnchangedEvent{FunctionID: id, Handler: "services/fn", Signature: testSignature})
+		}
 	}
 	u.Event(&runtime.BuildEvent{FunctionID: "Other", Handler: "services/other", Signature: testSignature})
-	if u.unchanged != 3 {
-		t.Fatalf("counted %d unchanged functions, want 3", u.unchanged)
+	if len(u.unchanged) != 3 {
+		t.Fatalf("counted %d unchanged functions, want 3", len(u.unchanged))
 	}
 
 	// what an earlier deploy left on screen is not this deploy's summary
 	u.Event(&project.CompleteEvent{Old: true})
-	if u.unchanged != 3 {
-		t.Fatalf("an old completion reset the count to %d", u.unchanged)
+	if len(u.unchanged) != 3 {
+		t.Fatalf("an old completion reset the count to %d", len(u.unchanged))
 	}
 
 	u.Event(&project.CompleteEvent{Finished: true})
-	if u.unchanged != 0 {
-		t.Fatalf("the count is %d after the deploy ended, want 0", u.unchanged)
+	if len(u.unchanged) != 0 {
+		t.Fatalf("the count is %d after the deploy ended, want 0", len(u.unchanged))
 	}
 
-	u.Event(&runtime.UnchangedEvent{FunctionID: "Fn", Handler: "services/fn", Signature: testSignature})
-	if u.unchanged != 1 {
-		t.Fatalf("the next deploy counted %d, want 1", u.unchanged)
+	u.Event(&runtime.UnchangedEvent{FunctionID: "One", Handler: "services/fn", Signature: testSignature})
+	if len(u.unchanged) != 1 {
+		t.Fatalf("the next deploy counted %d, want 1", len(u.unchanged))
 	}
 }
