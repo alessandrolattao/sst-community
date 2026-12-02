@@ -67,7 +67,7 @@ type UI struct {
 	log        *os.File
 
 	// functions the deploy did not build, their signature being the deployed one
-	unchanged int
+	unchanged map[string]bool
 }
 
 type Options struct {
@@ -169,6 +169,7 @@ func (u *UI) reset() {
 	u.dedupe = map[string]bool{}
 	u.timing = map[string]time.Time{}
 	u.buffer = []interface{}{}
+	u.unchanged = map[string]bool{}
 }
 
 func (u *UI) Event(unknown interface{}) {
@@ -260,7 +261,7 @@ func (u *UI) Event(unknown interface{}) {
 		u.printEvent(TEXT_SUCCESS, "Build", withDuration(strings.TrimPrefix(evt.Handler, "./"), evt.Duration)+signatureNote(evt))
 
 	case *runtime.UnchangedEvent:
-		u.unchanged++
+		u.unchanged[evt.FunctionID] = true
 
 	case *journal.ReportEvent:
 		u.printEvent(TEXT_SUCCESS, "Journal", evt.Message)
@@ -463,9 +464,9 @@ func (u *UI) Event(unknown interface{}) {
 		if evt.Old {
 			break
 		}
-		if u.unchanged > 0 {
-			u.printEvent(TEXT_SUCCESS, "Unchanged", unchangedSummary(u.unchanged))
-			u.unchanged = 0
+		if len(u.unchanged) > 0 {
+			u.printEvent(TEXT_SUCCESS, "Unchanged", unchangedSummary(len(u.unchanged)))
+			clear(u.unchanged)
 		}
 
 		u.blank()
