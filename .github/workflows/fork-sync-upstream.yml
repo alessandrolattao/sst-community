@@ -44,6 +44,7 @@ jobs:
       contents: write
     outputs:
       updated: ${{ steps.check.outputs.updated }}
+      rebased: ${{ steps.check.outputs.rebase }}
       upstream_tag: ${{ steps.check.outputs.upstream_tag }}
       sha: ${{ steps.resolved.outputs.sha }}
       # What `notify` reports: the steps that can fail, and the backup's branch,
@@ -52,7 +53,6 @@ jobs:
       backup_outcome: ${{ steps.backup.outcome }}
       rebase_outcome: ${{ steps.rebase.outcome }}
       verify_outcome: ${{ steps.verify.outcome }}
-      push_outcome: ${{ steps.push.outcome }}
       backup: ${{ steps.backup.outputs.branch }}
     steps:
       - uses: actions/checkout@v7
@@ -156,6 +156,15 @@ jobs:
           git checkout dev
           git merge --ff-only "$UPSTREAM_HEAD"
 
+          # GitHub enables a new workflow by itself, and a push with the deploy
+          # key starts it, with this repository's secrets. The ones upstream
+          # already has are disabled here, so only an added one stops.
+          added=$(git diff --no-renames --name-only --diff-filter=A "$old_dev" dev -- .github/workflows)
+          if [ -n "$added" ]; then
+            echo "upstream adds workflows; stopping so someone can look:" "$added" >&2
+            exit 1
+          fi
+
           # The feat/* branches are stacked inside this history, one per patch,
           # and they are what a PR to upstream would be cut from. Point them at
           # their remote state first so --update-refs can carry them along:
@@ -203,6 +212,35 @@ jobs:
 
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
+      - name: Resolve the commit to publish
+        id: resolved
+        if: steps.check.outputs.updated == 'true'
+        # Set in both paths: with a rebase this is its result, without one it is
+        # the branch head that is not on npm yet. The publish job checks this
+        # out explicitly rather than resolving a branch name later. Before the
+        # tests, so that upstream's code cannot change it.
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Bundle the rebase
+        if: steps.check.outputs.rebase == 'true'
+        # For `push`, and before the step below runs upstream's code, which
+        # must not get to change what is pushed.
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/sync"
+          # <before> <after> <branch>, for each branch the rebase moved.
+          for branch in dev alessandrolattao $(git for-each-ref --format='%(refname:short)' refs/heads/feat); do
+            echo "$(git rev-parse "origin/$branch") $(git rev-parse "$branch") $branch"
+          done | awk '$1 != $2' > "$RUNNER_TEMP/sync/refs.txt"
+          git bundle create "$RUNNER_TEMP/sync/sync.bundle" $(cut -d' ' -f3 "$RUNNER_TEMP/sync/refs.txt") --not --remotes=origin
+
+      - uses: actions/upload-artifact@v7
+        if: steps.check.outputs.rebase == 'true'
+        with:
+          name: sync
+          path: ${{ runner.temp }}/sync
+          retention-days: 1
+
       - name: Verify the tree still builds and passes
         id: verify
         if: steps.check.outputs.updated == 'true'
@@ -219,63 +257,73 @@ jobs:
         env:
           DOCKER_PUSH: false
 
-      - name: Resolve the commit to publish
-        id: resolved
-        if: steps.check.outputs.updated == 'true'
-        # Set in both paths: with a rebase this is its result, without one it is
-        # the branch head that is not on npm yet. The publish job checks this
-        # out explicitly rather than resolving a branch name later.
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+  push:
+    name: Push the rebase
+    needs: sync
+    # With no rebase there is nothing to push.
+    if: needs.sync.outputs.rebased == 'true'
+    # A runner of its own, where upstream's code never ran: the key does not
+    # expire, unlike GITHUB_TOKEN.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: alessandrolattao
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: sync
+          path: ${{ runner.temp }}/sync
 
       - name: Push
-        id: push
-        if: steps.check.outputs.updated == 'true'
         env:
           # A deploy key of this repository, and not GITHUB_TOKEN: GitHub
           # refuses that token a commit that changes a file under
           # .github/workflows, which an upstream release often has.
           DEPLOY_KEY: ${{ secrets.SYNC_DEPLOY_KEY }}
-          REBASED: ${{ steps.check.outputs.rebase }}
         run: |
           set -euo pipefail
+          git fetch "$RUNNER_TEMP/sync/sync.bundle" 'refs/heads/*:refs/sync/*'
 
-          # Deliberately no `git push origin --tags`. The publish job fetches
-          # upstream's tags directly, and mirroring them here would arm
-          # release.yml, inherited from upstream and triggered by
-          # `push: tags: ["*"]`, turning every upstream release into a run of
-          # THEIR release pipeline on this fork.
-          if [ "$REBASED" = "true" ]; then
-            # Supplied here rather than persisted at checkout, so it exists only
-            # for this step and not while upstream's code was running.
-            ssh_dir=$(mktemp -d)
-            trap 'rm -rf "$ssh_dir"' EXIT
-            (umask 077 && printf '%s\n' "$DEPLOY_KEY" > "$ssh_dir/key")
-            # GitHub's host key, from https://api.github.com/meta.
-            echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > "$ssh_dir/known_hosts"
-            export GIT_SSH_COMMAND="ssh -i $ssh_dir/key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$ssh_dir/known_hosts"
-            git remote set-url origin "git@github.com:${GITHUB_REPOSITORY}.git"
+          # Deliberately no tags. The publish job fetches upstream's tags
+          # directly, and mirroring them here would arm release.yml, inherited
+          # from upstream and triggered by `push: tags: ["*"]`, turning every
+          # upstream release into a run of THEIR release pipeline on this fork.
+          #
+          # Force is expected: a rebase rewrites these commits by definition.
+          # The lease is on what the rebase started from, so a push that raced
+          # with it is not lost.
+          args=()
+          while read -r before after branch; do
+            [ "$(git rev-parse "refs/sync/$branch")" = "$after" ]
+            args+=("--force-with-lease=refs/heads/$branch:$before" "$after:refs/heads/$branch")
+          done < "$RUNNER_TEMP/sync/refs.txt"
 
-            git push origin dev
-            # Force is expected: a rebase rewrites these commits by definition.
-            # --force-with-lease so a push that raced with this one is not lost.
-            git push --force-with-lease origin alessandrolattao
-            # The patch branches ride along via --update-refs.
-            git push --force-with-lease origin "refs/heads/feat/*"
-          fi
+          ssh_dir=$(mktemp -d)
+          trap 'rm -rf "$ssh_dir"' EXIT
+          (umask 077 && printf '%s\n' "$DEPLOY_KEY" > "$ssh_dir/key")
+          # GitHub's host key, from https://api.github.com/meta.
+          echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > "$ssh_dir/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $ssh_dir/key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$ssh_dir/known_hosts"
+          git push --atomic "git@github.com:${GITHUB_REPOSITORY}.git" "${args[@]}"
 
   notify:
     name: Report a failed sync
-    needs: [sync, publish]
+    needs: [sync, push, publish]
     # `always()` rather than `failure()` alone: a failure in the check step
     # leaves `updated` empty, and a sync that fails silently is the worst
     # outcome for an unattended job.
     #
-    # Both jobs, not just the rebase. Publishing is where a release actually
+    # Every job, not just the rebase. Publishing is where a release actually
     # reaches npm, and a publish that dies leaves the branch moved on with
     # nothing shipped: the same silence this job exists to break, and it once
     # went unnoticed for eleven days. A skipped job's result is `skipped` and
     # never `failure`, so the ordinary "nothing to release" run stays quiet.
-    if: always() && (needs.sync.result == 'failure' || needs.publish.result == 'failure')
+    if: always() && (needs.sync.result == 'failure' || needs.push.result == 'failure' || needs.publish.result == 'failure')
     runs-on: ubuntu-latest
     permissions:
       issues: write
@@ -290,7 +338,7 @@ jobs:
           BACKUP_OUTCOME: ${{ needs.sync.outputs.backup_outcome }}
           REBASE_OUTCOME: ${{ needs.sync.outputs.rebase_outcome }}
           VERIFY_OUTCOME: ${{ needs.sync.outputs.verify_outcome }}
-          PUSH_OUTCOME: ${{ needs.sync.outputs.push_outcome }}
+          PUSH_RESULT: ${{ needs.push.result }}
           BACKUP: ${{ needs.sync.outputs.backup }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
@@ -298,7 +346,7 @@ jobs:
 
           # What failed decides what to read, so the issue names it: the step of
           # the sync, or the publish that comes after it.
-          if [ "$SYNC_RESULT" = "failure" ]; then
+          if [ "$SYNC_RESULT" = "failure" ] || [ "$PUSH_RESULT" = "failure" ]; then
             picked_up=""
             if [ "$CHECK_OUTCOME" = "failure" ]; then
               stage="Check"
@@ -308,13 +356,13 @@ jobs:
               what="Pushing the backup of \`alessandrolattao\` failed, so the rebase onto upstream \`${UPSTREAM_TAG:-unknown}\` was not tried."
             elif [ "$REBASE_OUTCOME" = "failure" ]; then
               stage="Rebase"
-              what="Rebasing \`alessandrolattao\` onto upstream \`${UPSTREAM_TAG:-unknown}\` did not go through, so nothing was published. A patch conflicted (the run's summary lists the files), the rebase dropped one that upstream now carries, or \`dev\` could not be fast-forwarded: the run's log says which. The first two mean upstream touched code a patch depends on, which is worth reading rather than resolving mechanically."
+              what="Rebasing \`alessandrolattao\` onto upstream \`${UPSTREAM_TAG:-unknown}\` did not go through, so nothing was published. A patch conflicted (the run's summary lists the files), the rebase dropped one that upstream now carries, upstream adds a workflow, or \`dev\` could not be fast-forwarded: the run's log says which. The first two mean upstream touched code a patch depends on, which is worth reading rather than resolving mechanically."
               picked_up="yes"
             elif [ "$VERIFY_OUTCOME" = "failure" ]; then
               stage="Verification"
               what="The tree on upstream \`${UPSTREAM_TAG:-unknown}\` does not build or does not pass, so \`alessandrolattao\` was not moved and nothing was published."
               picked_up="yes"
-            elif [ "$PUSH_OUTCOME" = "failure" ]; then
+            elif [ "$PUSH_RESULT" = "failure" ]; then
               stage="Push"
               what="The tree on upstream \`${UPSTREAM_TAG:-unknown}\` built and passed, but pushing it failed, so nothing was published. The push uses the deploy key in the secret \`SYNC_DEPLOY_KEY\`."
             else
@@ -364,8 +412,9 @@ jobs:
 
   publish:
     name: Publish the rebased build
-    needs: sync
-    if: needs.sync.outputs.updated == 'true'
+    needs: [sync, push]
+    # `push` is skipped when there was no rebase.
+    if: "!cancelled() && needs.sync.result == 'success' && needs.sync.outputs.updated == 'true' && needs.push.result != 'failure'"
     uses: ./.github/workflows/fork-publish.yml
     # The exact commit the rebase produced and the tests passed on, not
     # whatever the branch head resolves to later.
