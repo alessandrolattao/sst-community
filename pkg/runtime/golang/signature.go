@@ -77,6 +77,13 @@ func (r *Runtime) Sign(ctx context.Context, input *runtime.BuildInput) (string, 
 	if err != nil {
 		return "", "", err
 	}
+	// Build takes the package over a folder with its name
+	src, _ := filepath.Rel(filepath.Dir(gomod), input.Handler)
+	if pkg, ok := packageDir(gomod, src); ok {
+		if dir, err = realPath(pkg); err != nil {
+			return "", "", err
+		}
+	}
 
 	goarch := goarchFromArchitecture(properties.Architecture)
 	key := root + "\x00" + goarch

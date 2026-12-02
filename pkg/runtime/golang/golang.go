@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/mod/modfile"
 	"golang.org/x/sync/semaphore"
 
 	"github.com/sst/sst/v3/internal/fs"
@@ -99,6 +100,22 @@ func goarchFromArchitecture(arch string) string {
 	return "amd64"
 }
 
+// packageDir returns the folder of the package of the module that src, a path
+// from the go.mod's folder, is also the import path of: the documented handler.
+func packageDir(gomod string, src string) (string, bool) {
+	data, err := os.ReadFile(gomod)
+	if err != nil {
+		return "", false
+	}
+	rest, ok := strings.CutPrefix(filepath.ToSlash(src)+"/", modfile.ModulePath(data)+"/")
+	if !ok {
+		return "", false
+	}
+	dir := filepath.Join(filepath.Dir(gomod), rest)
+	files, _ := filepath.Glob(filepath.Join(dir, "*.go"))
+	return dir, len(files) > 0
+}
+
 // Build compiles the handler with `go build` and captures its
 // transitive import graph for use by ShouldRebuild. A failed compile is
 // returned as a non-nil BuildOutput with errors; a failed graph capture
@@ -124,7 +141,7 @@ func (r *Runtime) Build(ctx context.Context, input *runtime.BuildInput) (*runtim
 	src, _ := filepath.Rel(root, input.Handler)
 	// `go build` takes a path that doesn't start with a dot for a package. A
 	// handler that isn't on disk is one, such as the module's name.
-	if fs.Exists(input.Handler) {
+	if _, ok := packageDir(gomod, src); fs.Exists(input.Handler) && !ok {
 		src = "." + string(filepath.Separator) + src
 	}
 	out := filepath.Join(input.Out(), "bootstrap")

@@ -568,6 +568,42 @@ func TestSign_ThroughTheRuntime(t *testing.T) {
 	}
 }
 
+// Build takes the module's package over a folder with its name, so the
+// signature is of that package too.
+func TestSign_PackageOverFolder(t *testing.T) {
+	requireGoToolchain(t)
+	t.Setenv("GOFLAGS", "-mod=mod")
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOPROXY", "off")
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTree(t, root, map[string]string{
+		"go.mod":      "module api\n\ngo 1.22\n",
+		"main.go":     "package main\n\nfunc main() { println(\"module\") }\n",
+		"api/main.go": "package main\n\nfunc main() { println(\"folder\") }\n",
+	})
+	sign := func() string {
+		t.Helper()
+		signature, _, err := New().Sign(context.Background(), &runtime.BuildInput{Handler: filepath.Join(root, "api")})
+		if err != nil || signature == "" {
+			t.Fatalf("Sign = %q, %v", signature, err)
+		}
+		return signature
+	}
+
+	first := sign()
+	mustWriteFile(t, filepath.Join(root, "api/main.go"), "package main\n\nfunc main() { println(\"folder 2\") }\n")
+	if sign() != first {
+		t.Error("a change to the folder, which is not built, changed the signature")
+	}
+	mustWriteFile(t, filepath.Join(root, "main.go"), "package main\n\nfunc main() { println(\"module 2\") }\n")
+	if sign() == first {
+		t.Error("a change to the package that is built kept the signature")
+	}
+}
+
 func TestSign_NoModule(t *testing.T) {
 	requireGoToolchain(t)
 	dir := t.TempDir()
