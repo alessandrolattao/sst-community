@@ -122,12 +122,14 @@ func TestSign_SameSourcesSameSignature(t *testing.T) {
 	}
 }
 
-// The same sources in another directory are the same build once -trimpath
-// takes the paths out, which is how a deploy on a fresh CI checkout runs.
+// The same sources in another directory are the same build, as -trimpath takes
+// the paths out, which is how a deploy on a fresh CI checkout runs.
 func TestSign_SameSourcesElsewhereSameSignature(t *testing.T) {
 	first := newSignFixture(t)
 	second := newSignFixture(t)
-	env := signEnv("arm64", "GOFLAGS=-mod=mod -trimpath")
+	// signEnv's GOFLAGS has no -trimpath: an ambient one would make this pass
+	// without the fix
+	env := signEnv("arm64")
 	expectChanged(t,
 		signAll(t, first, env, signFixtureHandlers),
 		signAll(t, second, env, signFixtureHandlers),
@@ -444,7 +446,7 @@ func TestSign_BrokenHandlerAndMissingImport(t *testing.T) {
 func TestSign_SameSignatureSameBinary(t *testing.T) {
 	root := newSignFixture(t)
 	cfgDir := t.TempDir()
-	t.Setenv("GOFLAGS", "-mod=mod -trimpath")
+	t.Setenv("GOFLAGS", "-mod=mod")
 	t.Setenv("GOWORK", "off")
 	t.Setenv("GOPROXY", "off")
 	env := deployEnv(os.Environ(), "arm64")
@@ -568,6 +570,42 @@ func TestSign_ThroughTheRuntime(t *testing.T) {
 	}
 }
 
+// Build takes the module's package over a folder with its name, so the
+// signature is of that package too.
+func TestSign_PackageOverFolder(t *testing.T) {
+	requireGoToolchain(t)
+	t.Setenv("GOFLAGS", "-mod=mod")
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOPROXY", "off")
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTree(t, root, map[string]string{
+		"go.mod":      "module api\n\ngo 1.22\n",
+		"main.go":     "package main\n\nfunc main() { println(\"module\") }\n",
+		"api/main.go": "package main\n\nfunc main() { println(\"folder\") }\n",
+	})
+	sign := func() string {
+		t.Helper()
+		signature, _, err := New().Sign(context.Background(), &runtime.BuildInput{Handler: filepath.Join(root, "api")})
+		if err != nil || signature == "" {
+			t.Fatalf("Sign = %q, %v", signature, err)
+		}
+		return signature
+	}
+
+	first := sign()
+	mustWriteFile(t, filepath.Join(root, "api/main.go"), "package main\n\nfunc main() { println(\"folder 2\") }\n")
+	if sign() != first {
+		t.Error("a change to the folder, which is not built, changed the signature")
+	}
+	mustWriteFile(t, filepath.Join(root, "main.go"), "package main\n\nfunc main() { println(\"module 2\") }\n")
+	if sign() == first {
+		t.Error("a change to the package that is built kept the signature")
+	}
+}
+
 func TestSign_NoModule(t *testing.T) {
 	requireGoToolchain(t)
 	dir := t.TempDir()
@@ -660,7 +698,7 @@ func writeDeployedState(t *testing.T, functions map[string][3]string) string {
 // signatures, the next one builds only what a change reached.
 func TestDeploy_BuildsOnlyWhatChanged(t *testing.T) {
 	root := newSignFixture(t)
-	t.Setenv("GOFLAGS", "-mod=mod -trimpath")
+	t.Setenv("GOFLAGS", "-mod=mod")
 	t.Setenv("GOWORK", "off")
 	t.Setenv("GOPROXY", "off")
 	cfgPath := filepath.Join(t.TempDir(), "sst.config.ts")
@@ -872,7 +910,7 @@ func deployWithSplitState(t *testing.T, cfgPath, root string, properties []byte,
 // deploys has to be built by the second, not signed with what the first read.
 func TestDeploy_SecondDeployOfTheSameProcessSeesTheChange(t *testing.T) {
 	root := newSignFixture(t)
-	t.Setenv("GOFLAGS", "-mod=mod -trimpath")
+	t.Setenv("GOFLAGS", "-mod=mod")
 	t.Setenv("GOWORK", "off")
 	t.Setenv("GOPROXY", "off")
 	cfgPath := filepath.Join(t.TempDir(), "sst.config.ts")

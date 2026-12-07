@@ -60,16 +60,24 @@ type Properties struct {
 // namesPackage reports whether src, a path from the go.mod's folder, is also the
 // import path of a package of the module, which is the documented handler.
 func namesPackage(gomod string, src string) bool {
+	_, ok := packageDir(gomod, src)
+	return ok
+}
+
+// packageDir returns the folder of the package of the module that src, a path
+// from the go.mod's folder, is also the import path of: the documented handler.
+func packageDir(gomod string, src string) (string, bool) {
 	data, err := os.ReadFile(gomod)
 	if err != nil {
-		return false
+		return "", false
 	}
-	dir, ok := strings.CutPrefix(filepath.ToSlash(src)+"/", modfile.ModulePath(data)+"/")
+	rest, ok := strings.CutPrefix(filepath.ToSlash(src)+"/", modfile.ModulePath(data)+"/")
 	if !ok {
-		return false
+		return "", false
 	}
-	files, _ := filepath.Glob(filepath.Join(filepath.Dir(gomod), dir, "*.go"))
-	return len(files) > 0
+	dir := filepath.Join(filepath.Dir(gomod), rest)
+	files, _ := filepath.Glob(filepath.Join(dir, "*.go"))
+	return dir, len(files) > 0
 }
 
 // goarchFromArchitecture is the GOARCH of a function's architecture.
@@ -123,7 +131,7 @@ func (r *Runtime) Build(ctx context.Context, input *runtime.BuildInput) (*runtim
 		// no revision or commit time in the binary, or every commit changes it
 		args = append(args, deployBuildvcs)
 		// no paths of the source files in the binary, or another folder changes it
-		args = append(args, "-trimpath")
+		args = append(args, deployTrimpath)
 		env = deployEnv(env, properties.Architecture)
 	}
 	args = append(args, "-o", out, src)
