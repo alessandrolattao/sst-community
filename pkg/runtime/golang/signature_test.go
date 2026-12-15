@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -302,6 +303,32 @@ func TestSign_RevertGivesBackTheSignature(t *testing.T) {
 	expectChanged(t, before, changed, "handlers/b", "handlers/ab")
 	mustWriteFile(t, filepath.Join(root, "shared/z/z.go"), signFixture["shared/z/z.go"])
 	expectChanged(t, before, signAll(t, root, env, signFixtureHandlers))
+}
+
+// A commit that changes nothing a handler compiles keeps every signature, as the
+// deploy build leaves the commit out of the binary, whatever GOFLAGS asks for.
+func TestSign_ACommitKeepsTheSignature(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	for name, goflags := range map[string]string{
+		// signEnv's GOFLAGS has no -buildvcs: an ambient one would make this
+		// pass without the fix
+		"Go's default":   "-mod=mod",
+		"-buildvcs=true": "-mod=mod -buildvcs=true",
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := newSignFixture(t)
+			git(t, root, "init", "-q")
+			git(t, root, "add", ".")
+			git(t, root, "commit", "-q", "-m", "first")
+			env := signEnv("arm64", "GOFLAGS="+goflags)
+			before := signAll(t, root, env, signFixtureHandlers)
+			requireSigned(t, before)
+			git(t, root, "commit", "-q", "--allow-empty", "-m", "second")
+			expectChanged(t, before, signAll(t, root, env, signFixtureHandlers))
+		})
+	}
 }
 
 func TestSign_EmbeddedFile(t *testing.T) {

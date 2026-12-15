@@ -134,7 +134,9 @@ func signModule(ctx context.Context, root string, env []string) (map[string]stri
 	// -e: a package that does not compile takes away the signature of the
 	// handlers that import it, and their build then reports the error.
 	// -trimpath: a build ID hashes the paths the package was compiled with.
-	cmd := process.CommandContext(ctx, "go", "list", "-e", "-deps", "-export", deployTrimpath,
+	// -buildvcs=false: a main package's build ID hashes the commit, which the
+	// deploy build leaves out. On the command line, it wins over GOFLAGS.
+	cmd := process.CommandContext(ctx, "go", "list", "-e", "-deps", "-export", deployTrimpath, deployBuildvcs,
 		"-json=ImportPath,Dir,Name,Deps,BuildID,Incomplete,Error,DepsErrors", "./...")
 	cmd.Dir = root
 	cmd.Env = env
