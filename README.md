@@ -48,8 +48,6 @@ Everything SST does, it still does. The changes matter most on a monorepo with m
   |  Journal     succeeded: 22008 entries in 506 batches, applied in 1.15s, 0 left the state as it was; 1 save in 0.70s, slowest 0.70s
   ```
 
-  The state the backend rebuilds is encoded with `encoding/json/v2`, which the fork's Go, 1.27, has on by default and SST community's, 1.26, has only as an experiment: on a state of 11,000 resources it encodes in 360 ms, against 385 with `encoding/json`.
-
 - **Resources show as done when they are.** Every resource that finishes asks for a push of the partial state, and SST queued those requests in a 1000-slot channel before handing the event to the UI, waiting whenever it was full. Pulumi reports every step, unchanged ones included, so on a large stack the UI fell behind Pulumi by as much as the pushes took, and the deploy went on after Pulumi had exited. One pending push request covers all those made meanwhile, since a push reads the state as it is when it runs, so the events now reach the UI as Pulumi writes them.
 
 - **`sst dev` deploys once for many changes.** SST deploys once for every change to a file `sst.config.ts` reads, one after the other: a checkout or a pull that changes 80 of those files, or an agent that edits many at once, gives 80 deploys of the same thing, for hours on a large app. A deploy reads the files as they are when it starts, so one pending request covers every change made meanwhile, and it starts once the files have been quiet for 500 ms. A checkout gives one deploy, and the changes made while a deploy runs give one more.
