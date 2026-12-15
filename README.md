@@ -41,7 +41,7 @@ Everything SST does, it still does. The changes matter most on a monorepo with m
 
   The log has one line per function, with the whole signatures and the reason a build was not signed. `SST_PRINT_LOGS=1` prints the log in the deploy output, which is what to turn on in CI to see why a function was or was not built.
 
-- **The journaling backend says what it does.** Pulumi's steps can be journaled instead of rewriting the whole state file after each one: that is SST community's own since 4.29.0, with `SST_PULUMI_JOURNALING=true`, and so is skipping the saves of steps that change nothing. On top of it the fork keeps what SST community does not have. The deploy output says what the backend does and how long each part took, and `sst dev` gives it a pane of its own, under SST:
+- **The journaling backend says what it does.** Pulumi's steps can be journaled instead of rewriting the whole state file after each one: that is SST community's own since 4.29.0, with `SST_PULUMI_JOURNALING=true`, and so is skipping the saves of steps that change nothing. On top of it the fork keeps what SST community does not have. With `SST_PULUMI_JOURNALING_LOGS=true` as well, the deploy output says what the backend does and how long each part took, and `sst dev` gives it a tab of its own, Pulumi Backend, under SST. Without it, those lines go to `.sst/log/sst.log` only:
 
   ```
   |  Journal     saved 11003 resources, 54,477 KB, after 22008 entries, 22008 new (build 0.05s, encode 0.62s, write 0.03s)
@@ -51,6 +51,8 @@ Everything SST does, it still does. The changes matter most on a monorepo with m
 - **Resources show as done when they are.** Every resource that finishes asks for a push of the partial state, and SST queued those requests in a 1000-slot channel before handing the event to the UI, waiting whenever it was full. Pulumi reports every step, unchanged ones included, so on a large stack the UI fell behind Pulumi by as much as the pushes took, and the deploy went on after Pulumi had exited. One pending push request covers all those made meanwhile, since a push reads the state as it is when it runs, so the events now reach the UI as Pulumi writes them.
 
 - **`sst dev` deploys once for many changes.** SST deploys once for every change to a file `sst.config.ts` reads, one after the other: a checkout or a pull that changes 80 of those files, or an agent that edits many at once, gives 80 deploys of the same thing, for hours on a large app. A deploy reads the files as they are when it starts, so one pending request covers every change made meanwhile, and it starts once the files have been quiet for 500 ms. A checkout gives one deploy, and the changes made while a deploy runs give one more.
+
+- **A tab of `sst dev` started again logs to its own file.** The tabs share the environment `sst dev` starts them with, and each adds the path of its own log to it. A tab started again could read back the path another tab added, and wrote its log into that tab's file. Each tab now starts from a copy of its own.
 
 ## Installation
 
