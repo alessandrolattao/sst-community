@@ -4,6 +4,8 @@ import (
 	"context"
 	"log/slog"
 	"reflect"
+	"sync"
+	"time"
 
 	"github.com/sst/sst/v3/cmd/sst/mosaic/errors"
 	"github.com/sst/sst/v3/cmd/sst/mosaic/watcher"
@@ -12,6 +14,12 @@ import (
 	"github.com/sst/sst/v3/pkg/project"
 	"github.com/sst/sst/v3/pkg/server"
 )
+
+// quiet is how long the files the config reads stay unchanged before a deploy
+// starts. A checkout or a pull writes many of them at once, and one deploy
+// covers them all. The watcher joins one file's repeated writes over the same
+// window.
+const quiet = 500 * time.Millisecond
 
 type DeployRequestedEvent struct{}
 type DeployFailedEvent struct {
@@ -22,43 +30,101 @@ func Start(ctx context.Context, p project.Program, server *server.Server, policy
 	log := slog.Default().With("service", "deployer")
 	log.Info("starting")
 	defer log.Info("done")
-	watchedFiles := make(map[string]bool)
 	events := bus.Subscribe(ctx, &watcher.FileChangedEvent{}, &DeployRequestedEvent{}, &project.BuildSuccessEvent{})
+	return loop(ctx, log, p, server, policyPath, events, quiet)
+}
+
+// loop deploys when asked to, or when a file the config reads changes. A
+// deploy reads the files as they are when it starts, so it covers every change
+// made before it: a request waits in one slot rather than a queue. A burst of
+// changes, like a checkout's, gives one deploy once the files are quiet, and
+// the changes made while a deploy runs give one more, not one each.
+func loop(ctx context.Context, log *slog.Logger, p project.Program, server *server.Server, policyPath string, events <-chan interface{}, quiet time.Duration) error {
+	requested := make(chan struct{}, 1)
+	var mu sync.Mutex
+	var lastChange time.Time
 	lastBuildHash := ""
+
+	// The events are read as they come, deploy or not, so the files a build
+	// reads are watched as soon as it reports them
+	go func() {
+		watchedFiles := make(map[string]bool)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case evt := <-events:
+				switch evt := evt.(type) {
+				case *project.BuildSuccessEvent:
+					log.Info("build hash", "hash", evt.Hash)
+					mu.Lock()
+					lastBuildHash = evt.Hash
+					mu.Unlock()
+					for _, file := range evt.Files {
+						watchedFiles[file] = true
+					}
+					continue
+				case *watcher.FileChangedEvent:
+					if !watchedFiles[evt.Path] {
+						continue
+					}
+					mu.Lock()
+					lastChange = time.Now()
+					mu.Unlock()
+				case *DeployRequestedEvent:
+				default:
+					continue
+				}
+				select {
+				case requested <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}()
+
 	for {
 		log.Info("waiting for trigger")
 		select {
 		case <-ctx.Done():
 			return nil
-		case evt := <-events:
-			switch evt := evt.(type) {
-			case *project.BuildSuccessEvent:
-				lastBuildHash = evt.Hash
-				log.Info("build hash", "hash", lastBuildHash)
-				for _, file := range evt.Files {
-					watchedFiles[file] = true
-				}
-				continue
-			case *watcher.FileChangedEvent, *DeployRequestedEvent:
-				if evt, ok := evt.(*watcher.FileChangedEvent); !ok || watchedFiles[evt.Path] {
-					log.Info("deploying")
-					err := p.Run(ctx, &project.StackInput{
-						Command:    "deploy",
-						Dev:        true,
-						Server:     server.URL(),
-						SkipHash:   lastBuildHash,
-						PolicyPath: policyPath,
-					})
-					if err != nil {
-						log.Error("stack deploy error", "error", err)
-						transformed := errors.Transform(err)
-						if _, ok := transformed.(*util.ReadableError); ok && transformed.Error() != "" {
-							bus.Publish(&DeployFailedEvent{Error: transformed.Error()})
-						}
-					}
-				}
+		case <-requested:
+		}
+		for {
+			mu.Lock()
+			wait := time.Until(lastChange.Add(quiet))
+			mu.Unlock()
+			if wait <= 0 {
+				break
 			}
-			continue
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(wait):
+			}
+		}
+		// The deploy covers what was asked for while the files settled
+		select {
+		case <-requested:
+		default:
+		}
+		mu.Lock()
+		hash := lastBuildHash
+		mu.Unlock()
+		log.Info("deploying")
+		err := p.Run(ctx, &project.StackInput{
+			Command:    "deploy",
+			Dev:        true,
+			Server:     server.URL(),
+			SkipHash:   hash,
+			PolicyPath: policyPath,
+		})
+		if err != nil {
+			log.Error("stack deploy error", "error", err)
+			transformed := errors.Transform(err)
+			if _, ok := transformed.(*util.ReadableError); ok && transformed.Error() != "" {
+				bus.Publish(&DeployFailedEvent{Error: transformed.Error()})
+			}
 		}
 	}
 }
