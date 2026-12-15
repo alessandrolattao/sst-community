@@ -76,6 +76,29 @@ if [ -z "$version" ]; then
   echo "fork-publish: upstream $base, $counter commits on top, publishing $version"
 fi
 
+# What every published package points back to. npm only fills in gitHead when
+# publishing from inside a git repo, and this publishes from a staging dir.
+commit=$(git rev-parse HEAD)
+
+# Tells whether a package is already on npm at this version, and stops when
+# that one was built from another commit. The counter only counts the commits
+# on top of the upstream tag, so a stack rewritten to the same length (a commit
+# dropped, another added) computes a version that is already taken: skipping it
+# would report a release of HEAD while npm keeps serving the old build.
+already_published() {
+  local name=$1 from
+  npm view "$name@$version" version >/dev/null 2>&1 || return 1
+  from=$(npm view "$name@$version" commit 2>/dev/null || true)
+  if [ "$from" != "$commit" ]; then
+    echo "fork-publish: $name@$version is already on npm, built from ${from:-an unknown commit}, not from HEAD $commit; pass a new version explicitly" >&2
+    exit 1
+  fi
+}
+
+# Before the build, which takes minutes: the wrapper is published last, so it
+# is there only if the whole version is.
+already_published "$SCOPE/sst" || true
+
 # The platform assets (bridge binary, runtime shims, dockerfiles) are embedded
 # into the CLI with //go:embed, so they must exist before `go build` or the
 # binary ships whatever was last left in platform/dist.
@@ -98,10 +121,6 @@ echo "fork-publish: building the JS SDK"
 
 staging="$(mktemp -d)"
 trap 'rm -rf "$staging"' EXIT
-
-# What every published package points back to. npm only fills in gitHead when
-# publishing from inside a git repo, and this publishes from a staging dir.
-commit=$(git rev-parse HEAD)
 
 # One package per platform: the binary plus a package.json whose os/cpu fields
 # are what let npm pick the right one and skip the others.
@@ -178,9 +197,9 @@ for dir in "${platform_packages[@]}" "$wrapper"; do
   # that dies partway leaves some published and some not: without this, every
   # later run recomputes the same version, hits 403 on the first one that
   # already exists, and the release can never complete without a human picking
-  # a version by hand. The version is derived from the commit, so a package
-  # already published at it was built from this same tree.
-  if npm view "$name@$version" version >/dev/null 2>&1; then
+  # a version by hand. already_published stops when the package there was
+  # built from another commit.
+  if already_published "$name"; then
     echo "fork-publish: $name@$version already published, skipping"
     continue
   fi
