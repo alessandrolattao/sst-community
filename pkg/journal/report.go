@@ -13,10 +13,17 @@ type ReportEvent struct {
 	Message string
 }
 
-// reporter tells the UI what the backend does.
-type reporter struct{}
+// reporter tells the UI what the backend does, with
+// SST_PULUMI_JOURNALING_LOGS. Without it the backend's lines are in sst.log
+// only.
+type reporter struct {
+	on bool
+}
 
-func (reporter) printf(format string, args ...any) {
+func (r reporter) printf(format string, args ...any) {
+	if !r.on {
+		return
+	}
 	bus.Publish(&ReportEvent{Message: fmt.Sprintf(format, args...)})
 }
 

@@ -295,15 +295,9 @@ func CmdMosaic(c *cli.Cli) error {
 			Autostart: true,
 			Env:       append(multiEnv, "SST_LOG="+p.PathLog("ui-deploy")),
 		})
-		if flag.SST_PULUMI_JOURNALING {
-			multi.AddProcess(multiplexer.PaneConfig{
-				Key:       "journal",
-				Args:      []string{currentExecutable, "ui", "--filter=journal"},
-				Icon:      "≡",
-				Title:     "Pulumi Backend",
-				Autostart: true,
-				Env:       append(multiEnv, "SST_LOG="+p.PathLog("ui-journal")),
-			})
+		if pane, ok := journalPane(currentExecutable); ok {
+			pane.Env = append(multiEnv, "SST_LOG="+p.PathLog("ui-journal"))
+			multi.AddProcess(pane)
 		}
 		multi.AddProcess(multiplexer.PaneConfig{
 			Key:            "function",
@@ -451,8 +445,8 @@ func CmdMosaic(c *cli.Cli) error {
 			fnFilter = "worker"
 		}
 		mono.AddProcess("deploy", []string{currentExecutable, "ui", "--filter=sst"}, "", "SST", true)
-		if flag.SST_PULUMI_JOURNALING {
-			mono.AddProcess("journal", []string{currentExecutable, "ui", "--filter=journal"}, "", "Pulumi Backend", true)
+		if pane, ok := journalPane(currentExecutable); ok {
+			mono.AddProcess(pane.Key, pane.Args, "", pane.Title, true)
 		}
 		mono.AddProcess("function", []string{currentExecutable, "ui", "--filter=" + fnFilter}, "", fnTitle, true)
 
@@ -515,6 +509,21 @@ func CmdMosaic(c *cli.Cli) error {
 // started again later reads back.
 func paneEnv(base []string, serverURL string, stage string) []string {
 	return slices.Clip(slices.Concat(base, []string{"SST_SERVER=" + serverURL, "SST_STAGE=" + stage}))
+}
+
+// journalPane is the pane, right below SST's, that shows the journaling
+// backend's lines. There's one only when the backend runs and prints them.
+func journalPane(executable string) (multiplexer.PaneConfig, bool) {
+	if !flag.SST_PULUMI_JOURNALING || !flag.SST_PULUMI_JOURNALING_LOGS {
+		return multiplexer.PaneConfig{}, false
+	}
+	return multiplexer.PaneConfig{
+		Key:       "journal",
+		Args:      []string{executable, "ui", "--filter=journal"},
+		Icon:      "≡",
+		Title:     "Pulumi Backend",
+		Autostart: true,
+	}, true
 }
 
 // parseDevCommand parses the command of the dev named name, and names it in the

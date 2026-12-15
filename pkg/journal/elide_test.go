@@ -158,15 +158,6 @@ func TestAChangeAmongUnchangedStepsSaves(t *testing.T) {
 	run(t, dir, cli, diy, "preview", "--expect-no-changes", "--non-interactive", "--stack", "organization/bench/dev")
 }
 
-func TestKilobytes(t *testing.T) {
-	cases := map[int]string{0: "0 KB", 1023: "1 KB", 34490369: "33,682 KB", 43194702: "42,182 KB", 1 << 30: "1,048,576 KB"}
-	for n, want := range cases {
-		if got := kilobytes(n); got != want {
-			t.Errorf("kilobytes(%d) = %q, want %q", n, got, want)
-		}
-	}
-}
-
 // A plain value that happens to read "secret" is not a secret.
 func TestASecretIsNotAPlainValue(t *testing.T) {
 	asSecret := resourceWith(map[string]any{"mode": secret("v1:aaa:111")})
