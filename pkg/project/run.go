@@ -468,7 +468,7 @@ func (p *Project) run(ctx context.Context, input *StackInput) error {
 	advisories := map[string]bool{}
 
 	// A request for a push, not a queue of them: a push reads the state as it
-	// is when it runs, so one pending covers every request made meanwhile.
+	// is when it runs, so one pending covers every request made meanwhile
 	partial := make(chan int, 1)
 	// Not ended by an interrupt: pushes go on while Pulumi winds down
 	partialContext, partialCancel := context.WithCancel(context.WithoutCancel(ctx))
@@ -718,12 +718,7 @@ loop:
 		}
 
 		if input.Command != "diff" && (event.ResOutputsEvent != nil || event.CancelEvent != nil || event.SummaryEvent != nil) {
-			// Never waiting on a push, so the events reach the UI as Pulumi
-			// writes them rather than one push at a time.
-			select {
-			case partial <- 1:
-			default:
-			}
+			requestPartial(partial)
 		}
 
 		for _, field := range getNotNilFields(event) {
@@ -986,6 +981,15 @@ func pushPartials(interrupted <-chan struct{}, stopped <-chan struct{}, requests
 		case <-time.After(time.Second * 5):
 		}
 		push()
+	}
+}
+
+// requestPartial asks for a push of the state. It never waits on a push, so
+// the events reach the UI as Pulumi writes them rather than one push at a time.
+func requestPartial(requests chan<- int) {
+	select {
+	case requests <- 1:
+	default:
 	}
 }
 
