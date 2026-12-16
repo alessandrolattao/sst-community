@@ -13,6 +13,30 @@ import (
 	"github.com/sst/sst/v3/pkg/server"
 )
 
+// A deploy starts when asked for, or when the files that changed together
+// include one the config reads; changes to other files don't start one.
+func TestDeploys(t *testing.T) {
+	watched := map[string]bool{"/app/sst.config.ts": true, "/app/infra/api.ts": true}
+	cases := []struct {
+		name string
+		evt  interface{}
+		want bool
+	}{
+		{"asked for", &DeployRequestedEvent{}, true},
+		{"a file the config reads", &watcher.FilesChangedEvent{Paths: []string{"/app/infra/api.ts"}}, true},
+		{"one of many files the config reads", &watcher.FilesChangedEvent{Paths: []string{"/app/src/a.ts", "/app/src/b.ts", "/app/sst.config.ts"}}, true},
+		{"only files the config doesn't read", &watcher.FilesChangedEvent{Paths: []string{"/app/src/a.ts", "/app/src/b.ts"}}, false},
+		{"no files", &watcher.FilesChangedEvent{}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := deploys(c.evt, watched); got != c.want {
+				t.Errorf("deploys = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
 type publishInner struct {
 	Ptr *int
 	Num int
@@ -128,7 +152,7 @@ var configFiles = []string{"/app/infra/a.ts", "/app/infra/b.ts", "/app/infra/c.t
 func TestManyChangesAtOnceDeployOnce(t *testing.T) {
 	events, p := startLoop(t, 100*time.Millisecond, configFiles...)
 	for _, file := range configFiles {
-		events <- &watcher.FileChangedEvent{Path: file}
+		events <- &watcher.FilesChangedEvent{Paths: []string{file}}
 	}
 	waitDeploy(t, p)
 	p.finish <- struct{}{}
@@ -138,10 +162,10 @@ func TestManyChangesAtOnceDeployOnce(t *testing.T) {
 // The changes made while a deploy runs give one more deploy, not one each.
 func TestChangesDuringADeployDeployOnceMore(t *testing.T) {
 	events, p := startLoop(t, 100*time.Millisecond, configFiles...)
-	events <- &watcher.FileChangedEvent{Path: configFiles[0]}
+	events <- &watcher.FilesChangedEvent{Paths: []string{configFiles[0]}}
 	waitDeploy(t, p)
 	for _, file := range configFiles {
-		events <- &watcher.FileChangedEvent{Path: file}
+		events <- &watcher.FilesChangedEvent{Paths: []string{file}}
 	}
 	p.finish <- struct{}{}
 	waitDeploy(t, p)
@@ -156,7 +180,7 @@ func TestDeployWaitsForTheFilesToStopChanging(t *testing.T) {
 	var last time.Time
 	for _, file := range configFiles {
 		last = time.Now()
-		events <- &watcher.FileChangedEvent{Path: file}
+		events <- &watcher.FilesChangedEvent{Paths: []string{file}}
 		time.Sleep(quiet / 2)
 	}
 	if at := waitDeploy(t, p); at.Sub(last) < quiet {
@@ -177,6 +201,6 @@ func TestDeployRequestedStartsAtOnce(t *testing.T) {
 // A change to a file the config doesn't read deploys nothing.
 func TestChangeOutsideTheConfigDeploysNothing(t *testing.T) {
 	events, p := startLoop(t, 10*time.Millisecond, configFiles...)
-	events <- &watcher.FileChangedEvent{Path: "/app/frontend/src/sst-env.d.ts"}
+	events <- &watcher.FilesChangedEvent{Paths: []string{"/app/frontend/src/sst-env.d.ts"}}
 	noDeploy(t, p, 300*time.Millisecond)
 }

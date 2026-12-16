@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"reflect"
+	"slices"
 	"sync"
 	"time"
 
@@ -15,10 +16,9 @@ import (
 	"github.com/sst/sst/v3/pkg/server"
 )
 
-// quiet is how long the files the config reads stay unchanged before a deploy
-// starts. A checkout or a pull writes many of them at once, and one deploy
-// covers them all. The watcher joins one file's repeated writes over the same
-// window.
+// quiet is how long no change to the files the config reads is reported
+// before a deploy starts, so changes the watcher reports close together give
+// one deploy.
 const quiet = 500 * time.Millisecond
 
 type DeployRequestedEvent struct{}
@@ -30,7 +30,7 @@ func Start(ctx context.Context, p project.Program, server *server.Server, policy
 	log := slog.Default().With("service", "deployer")
 	log.Info("starting")
 	defer log.Info("done")
-	events := bus.Subscribe(ctx, &watcher.FileChangedEvent{}, &DeployRequestedEvent{}, &project.BuildSuccessEvent{})
+	events := bus.Subscribe(ctx, &watcher.FilesChangedEvent{}, &DeployRequestedEvent{}, &project.BuildSuccessEvent{})
 	return loop(ctx, log, p, server, policyPath, events, quiet)
 }
 
@@ -64,8 +64,8 @@ func loop(ctx context.Context, log *slog.Logger, p project.Program, server *serv
 						watchedFiles[file] = true
 					}
 					continue
-				case *watcher.FileChangedEvent:
-					if !watchedFiles[evt.Path] {
+				case *watcher.FilesChangedEvent:
+					if !deploys(evt, watchedFiles) {
 						continue
 					}
 					mu.Lock()
@@ -127,6 +127,13 @@ func loop(ctx context.Context, log *slog.Logger, p project.Program, server *serv
 			}
 		}
 	}
+}
+
+// deploys tells whether an event starts a deploy: a request does, and so do
+// changes that include a file the config reads, however many files they list.
+func deploys(evt interface{}, watchedFiles map[string]bool) bool {
+	changed, ok := evt.(*watcher.FilesChangedEvent)
+	return !ok || slices.ContainsFunc(changed.Paths, func(path string) bool { return watchedFiles[path] })
 }
 
 func publishFields(v interface{}) {
