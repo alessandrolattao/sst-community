@@ -283,7 +283,11 @@ func (u *UI) Event(unknown interface{}) {
 		u.unchanged[evt.FunctionID] = true
 
 	case *journal.ReportEvent:
-		u.printEvent(TEXT_SUCCESS, "Journal", evt.Message)
+		color := TEXT_SUCCESS
+		if evt.Error {
+			color = TEXT_DANGER
+		}
+		u.printEvent(color, "Journal", evt.Message)
 
 	case *aws.FunctionErrorEvent:
 		if !u.matchFilter(evt.FunctionID) {
