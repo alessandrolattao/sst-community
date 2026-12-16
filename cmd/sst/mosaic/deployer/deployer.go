@@ -6,7 +6,6 @@ import (
 	"reflect"
 	"slices"
 	"sync"
-	"time"
 
 	"github.com/sst/sst/v3/cmd/sst/mosaic/errors"
 	"github.com/sst/sst/v3/cmd/sst/mosaic/watcher"
@@ -15,11 +14,6 @@ import (
 	"github.com/sst/sst/v3/pkg/project"
 	"github.com/sst/sst/v3/pkg/server"
 )
-
-// quiet is how long no change to the files the config reads is reported
-// before a deploy starts, so changes the watcher reports close together give
-// one deploy.
-const quiet = 500 * time.Millisecond
 
 type DeployRequestedEvent struct{}
 type DeployFailedEvent struct {
@@ -31,18 +25,16 @@ func Start(ctx context.Context, p project.Program, server *server.Server, policy
 	log.Info("starting")
 	defer log.Info("done")
 	events := bus.Subscribe(ctx, &watcher.FilesChangedEvent{}, &DeployRequestedEvent{}, &project.BuildSuccessEvent{})
-	return loop(ctx, log, p, server, policyPath, events, quiet)
+	return loop(ctx, log, p, server, policyPath, events)
 }
 
 // loop deploys when asked to, or when a file the config reads changes. A
 // deploy reads the files as they are when it starts, so it covers every change
-// made before it: a request waits in one slot rather than a queue. A burst of
-// changes, like a checkout's, gives one deploy once the files are quiet, and
-// the changes made while a deploy runs give one more, not one each.
-func loop(ctx context.Context, log *slog.Logger, p project.Program, server *server.Server, policyPath string, events <-chan interface{}, quiet time.Duration) error {
+// made before it: a request waits in one slot rather than a queue, and the
+// changes reported while a deploy runs give one more deploy, not one each.
+func loop(ctx context.Context, log *slog.Logger, p project.Program, server *server.Server, policyPath string, events <-chan interface{}) error {
 	requested := make(chan struct{}, 1)
 	var mu sync.Mutex
-	var lastChange time.Time
 	lastBuildHash := ""
 
 	// The events are read as they come, deploy or not, so the files a build
@@ -68,9 +60,6 @@ func loop(ctx context.Context, log *slog.Logger, p project.Program, server *serv
 					if !deploys(evt, watchedFiles) {
 						continue
 					}
-					mu.Lock()
-					lastChange = time.Now()
-					mu.Unlock()
 				case *DeployRequestedEvent:
 				default:
 					continue
@@ -89,24 +78,6 @@ func loop(ctx context.Context, log *slog.Logger, p project.Program, server *serv
 		case <-ctx.Done():
 			return nil
 		case <-requested:
-		}
-		for {
-			mu.Lock()
-			wait := time.Until(lastChange.Add(quiet))
-			mu.Unlock()
-			if wait <= 0 {
-				break
-			}
-			select {
-			case <-ctx.Done():
-				return nil
-			case <-time.After(wait):
-			}
-		}
-		// The deploy covers what was asked for while the files settled
-		select {
-		case <-requested:
-		default:
 		}
 		mu.Lock()
 		hash := lastBuildHash

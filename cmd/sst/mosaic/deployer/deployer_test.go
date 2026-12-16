@@ -101,7 +101,7 @@ func (f *fakeProgram) Run(ctx context.Context, input *project.StackInput) error 
 
 // startLoop runs the deployer on events the test sends, with the config built
 // from files.
-func startLoop(t *testing.T, quiet time.Duration, files ...string) (chan<- interface{}, *fakeProgram) {
+func startLoop(t *testing.T, files ...string) (chan<- interface{}, *fakeProgram) {
 	t.Helper()
 	srv, err := server.New()
 	if err != nil {
@@ -113,7 +113,7 @@ func startLoop(t *testing.T, quiet time.Duration, files ...string) (chan<- inter
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_ = loop(ctx, slog.Default(), p, srv, "", events, quiet)
+		_ = loop(ctx, slog.Default(), p, srv, "", events)
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -145,62 +145,71 @@ func noDeploy(t *testing.T, p *fakeProgram, wait time.Duration) {
 	}
 }
 
+// readWhileDeploying waits for the deployer to read the events sent while a
+// deploy runs, as it does in sst dev, where they come at least a watcher
+// window apart. It fails when the deployer doesn't read them.
+func readWhileDeploying(t *testing.T, events chan<- interface{}) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(events) > 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the deployer doesn't read the events while a deploy runs")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(200 * time.Millisecond)
+}
+
+// startsAtOnce fails when the next deploy starts later than 400 ms after sent:
+// the deployer waits for nothing, the watcher already waited for the files to
+// stop changing. A wait of its own, like the 500 ms it once had, fails it.
+func startsAtOnce(t *testing.T, p *fakeProgram, sent time.Time) {
+	t.Helper()
+	if after := waitDeploy(t, p).Sub(sent); after > 400*time.Millisecond {
+		t.Errorf("the deploy started %s after it was due", after)
+	}
+}
+
 var configFiles = []string{"/app/infra/a.ts", "/app/infra/b.ts", "/app/infra/c.ts", "/app/infra/d.ts", "/app/infra/e.ts"}
 
-// A checkout changes many of the files the config reads at once: one deploy
-// covers them all.
+// A checkout changes many of the files the config reads at once, which the
+// watcher reports together: one deploy covers them all.
 func TestManyChangesAtOnceDeployOnce(t *testing.T) {
-	events, p := startLoop(t, 100*time.Millisecond, configFiles...)
-	for _, file := range configFiles {
-		events <- &watcher.FilesChangedEvent{Paths: []string{file}}
-	}
-	waitDeploy(t, p)
+	events, p := startLoop(t, configFiles...)
+	sent := time.Now()
+	events <- &watcher.FilesChangedEvent{Paths: configFiles}
+	startsAtOnce(t, p, sent)
 	p.finish <- struct{}{}
 	noDeploy(t, p, 500*time.Millisecond)
 }
 
 // The changes made while a deploy runs give one more deploy, not one each.
 func TestChangesDuringADeployDeployOnceMore(t *testing.T) {
-	events, p := startLoop(t, 100*time.Millisecond, configFiles...)
+	events, p := startLoop(t, configFiles...)
 	events <- &watcher.FilesChangedEvent{Paths: []string{configFiles[0]}}
 	waitDeploy(t, p)
 	for _, file := range configFiles {
 		events <- &watcher.FilesChangedEvent{Paths: []string{file}}
 	}
+	readWhileDeploying(t, events)
 	p.finish <- struct{}{}
 	waitDeploy(t, p)
 	p.finish <- struct{}{}
 	noDeploy(t, p, 500*time.Millisecond)
 }
 
-// A deploy starts once the files have stopped changing for the quiet window.
-func TestDeployWaitsForTheFilesToStopChanging(t *testing.T) {
-	quiet := 100 * time.Millisecond
-	events, p := startLoop(t, quiet, configFiles...)
-	var last time.Time
-	for _, file := range configFiles {
-		last = time.Now()
-		events <- &watcher.FilesChangedEvent{Paths: []string{file}}
-		time.Sleep(quiet / 2)
-	}
-	if at := waitDeploy(t, p); at.Sub(last) < quiet {
-		t.Fatalf("the deploy started %v after the last change, before the files were quiet for %v", at.Sub(last), quiet)
-	}
-	p.finish <- struct{}{}
-	noDeploy(t, p, 500*time.Millisecond)
-}
-
-// A deploy asked for, rather than a change, doesn't wait for the quiet window.
+// A deploy asked for, rather than a change, starts at once.
 func TestDeployRequestedStartsAtOnce(t *testing.T) {
-	events, p := startLoop(t, time.Hour, configFiles...)
+	events, p := startLoop(t, configFiles...)
+	sent := time.Now()
 	events <- &DeployRequestedEvent{}
-	waitDeploy(t, p)
+	startsAtOnce(t, p, sent)
 	p.finish <- struct{}{}
 }
 
 // A change to a file the config doesn't read deploys nothing.
 func TestChangeOutsideTheConfigDeploysNothing(t *testing.T) {
-	events, p := startLoop(t, 10*time.Millisecond, configFiles...)
+	events, p := startLoop(t, configFiles...)
 	events <- &watcher.FilesChangedEvent{Paths: []string{"/app/frontend/src/sst-env.d.ts"}}
 	noDeploy(t, p, 300*time.Millisecond)
 }
