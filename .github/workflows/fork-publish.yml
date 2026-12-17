@@ -62,9 +62,11 @@ jobs:
           ref: ${{ inputs.sha || github.sha }}
           persist-credentials: false
 
+      # The Go SST community's release.yml builds with: the latest, with the
+      # language version and GODEBUG defaults of go.mod's go line.
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          go-version: ">=1.23.2"
           cache: true
 
       - uses: oven-sh/setup-bun@v2
@@ -126,9 +128,11 @@ jobs:
       - name: Fetch upstream tags
         run: git fetch --tags --quiet https://github.com/sst-community/sst.git
 
+      # The Go SST community's release.yml builds with: the latest, with the
+      # language version and GODEBUG defaults of go.mod's go line.
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          go-version: ">=1.23.2"
           cache: true
 
       - uses: oven-sh/setup-bun@v2
