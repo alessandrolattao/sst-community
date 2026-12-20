@@ -56,6 +56,8 @@ Everything SST does, it still does. The changes matter most on a monorepo with m
 
 - **A resource that depends on a CloudFront distribution waits for it to be deployed.** A `Cdn` with `wait`, as the one a `Router` creates, waits for CloudFront to deploy its distribution, but it handed the distribution out as soon as it was created, minutes earlier: a resource that depends on a Router's distribution, such as an API Gateway authorizer whose issuer is served through it, was created before the distribution answered. The distribution, its URL, ID and ARN now come once the deployment the `Cdn` waits for has finished.
 
+- **A deploy that changes a CloudFront distribution waits for it to be deployed.** `wait` of a `Cdn` is `true` unless it is set, but left unset it made only the first deploy wait: a later one that changed the distribution ended while CloudFront was still deploying the change. `StaticSite`, the SSR sites, `WebFunction` and a `Router` without inline `routes` leave it unset. Such a deploy now ends once CloudFront has deployed the change, which took 47 seconds in a test, and one that doesn't change the distribution takes as long as before. `wait: false` in `transform.cdn` still turns the wait off.
+
 - **A tab of `sst dev` started again logs to its own file.** The tabs share the environment `sst dev` starts them with, and each adds the path of its own log to it. A tab started again could read back the path another tab added, and wrote its log into that tab's file. Each tab now starts from a copy of its own.
 
 ## Installation
