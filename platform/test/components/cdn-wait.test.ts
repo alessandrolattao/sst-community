@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, beforeAll, it, expect, vi } from "vitest";
 import * as pulumi from "@pulumi/pulumi";
 
 // Suppress Pulumi "Trace events are unavailable" errors in test environment
@@ -57,30 +57,32 @@ pulumi.runtime.setMocks(
   false,
 );
 
+const args = {
+  origins: [
+    {
+      originId: "default",
+      domainName: "example.com",
+      customOriginConfig: {
+        httpPort: 80,
+        httpsPort: 443,
+        originProtocolPolicy: "https-only",
+        originSslProtocols: ["TLSv1.2"],
+      },
+    },
+  ],
+  defaultCacheBehavior: {
+    targetOriginId: "default",
+    viewerProtocolPolicy: "redirect-to-https",
+    allowedMethods: ["GET", "HEAD"],
+    cachedMethods: ["GET", "HEAD"],
+    cachePolicyId: "658327ea-f89d-4fab-a63d-7e88639e58f6",
+  },
+};
+
 describe("Cdn with wait", function () {
   it("gives its distribution once the distribution is deployed", async () => {
     const { Cdn } = await import("../../src/components/aws/cdn");
-    const cdn = new Cdn("Site", {
-      origins: [
-        {
-          originId: "default",
-          domainName: "example.com",
-          customOriginConfig: {
-            httpPort: 80,
-            httpsPort: 443,
-            originProtocolPolicy: "https-only",
-            originSslProtocols: ["TLSv1.2"],
-          },
-        },
-      ],
-      defaultCacheBehavior: {
-        targetOriginId: "default",
-        viewerProtocolPolicy: "redirect-to-https",
-        allowedMethods: ["GET", "HEAD"],
-        cachedMethods: ["GET", "HEAD"],
-        cachePolicyId: "658327ea-f89d-4fab-a63d-7e88639e58f6",
-      },
-    });
+    const cdn = new Cdn("Site", args);
     // as a resource that must reach the deployed distribution
     new Resource("DependsOn", {}, { dependsOn: [cdn.nodes.distribution] });
     // as an invalidation of the distribution
@@ -104,5 +106,47 @@ describe("Cdn with wait", function () {
     expect(created.indexOf("DependsOn")).toBeGreaterThan(
       created.indexOf("SiteWaiter" + WAITER),
     );
+  }, 60000);
+});
+
+// Pulumi updates the waiter, and so waits for the deployment, only for a change
+// the waiter doesn't ignore.
+describe("Cdn's waiter", function () {
+  const options = new Map<string, pulumi.CustomResourceOptions>();
+  let Cdn: typeof import("../../src/components/aws/cdn").Cdn;
+
+  beforeAll(async () => {
+    await pulumi.runtime.runInPulumiStack(async () => {
+      pulumi.runtime.registerStackTransformation((resource) => {
+        options.set(resource.name, resource.opts);
+        return undefined;
+      });
+      Cdn = (await import("../../src/components/aws/cdn")).Cdn;
+      return {};
+    });
+  }, 60000);
+
+  // the changes the waiter of a Cdn ignores
+  const ignored = async (name: string) => {
+    const waiter = `${name}Waiter${WAITER}`;
+    await vi.waitFor(() => expect([...options.keys()]).toContain(waiter), {
+      timeout: 20000,
+    });
+    return options.get(waiter)!.ignoreChanges;
+  };
+
+  it("follows the distribution's changes with wait unset", async () => {
+    new Cdn("Unset", args);
+    expect(await ignored("Unset")).toBeUndefined();
+  }, 60000);
+
+  it("follows the distribution's changes with wait: true", async () => {
+    new Cdn("Waits", { ...args, wait: true });
+    expect(await ignored("Waits")).toBeUndefined();
+  }, 60000);
+
+  it("ignores the distribution's changes with wait: false", async () => {
+    new Cdn("DoesNotWait", { ...args, wait: false });
+    expect(await ignored("DoesNotWait")).toEqual(["*"]);
   }, 60000);
 });

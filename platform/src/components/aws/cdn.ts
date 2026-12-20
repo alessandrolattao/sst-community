@@ -430,7 +430,7 @@ export class Cdn extends Component {
             etag: distribution.etag,
             wait: wait ?? true,
           },
-          { parent, ignoreChanges: wait ? undefined : ["*"] },
+          { parent, ignoreChanges: wait === false ? ["*"] : undefined },
         );
       });
     }
